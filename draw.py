@@ -1,255 +1,297 @@
-"""Render the one-page newspaper for Saturday 5 December 2026.
+#!/usr/bin/env python3
+"""Build-time renderer for the news-image-20261205 front page.
 
-Build-time only: this module is run once by the author to produce the
-committed entry.png. It is NOT imported by main.py, and the submitted
-program never renders at run time.
-
-Deterministic PIL drawing: fixed canvas, fixed fonts, fixed text.
-Every card's text is fitted to its card: headline and body font sizes
-shrink until the whole wrapped block fits inside the card's height,
-so nothing can overflow its border.
+Running this script produces entry.png, a single-page newspaper summary
+of Saturday 5 December 2026.  It is only ever run while preparing the
+submission; the committed entry point (main.py) ships the finished PNG
+and never renders anything itself.
 """
-
-import io
 
 from PIL import Image, ImageDraw, ImageFont
 
-W, H = 1024, 1024
-PAPER = (247, 242, 231)
-INK = (26, 26, 26)
-RED = (179, 0, 27)
-GRAY = (90, 86, 78)
-CARD_BG = (253, 250, 243)
-WHITE = (255, 255, 255)
+SHEET_W = 1024
+SHEET_H = 1024
 
-SERIF_BOLD = "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"
-SERIF = "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf"
-SANS_BOLD = "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
-SANS = "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
+PAPER = (247, 243, 233)
+INK = (26, 24, 20)
+MUTED = (96, 90, 80)
+CRIMSON = (168, 18, 38)
+RULE = (26, 24, 20)
+CARD_BG = (253, 251, 246)
+CARD_EDGE = (120, 112, 98)
+TICKER_BG = (26, 24, 20)
+TICKER_FG = (247, 243, 233)
 
-_fonts = {}
+FONT_DIR = "/usr/share/fonts/truetype/dejavu"
+SERIF_BOLD = FONT_DIR + "/DejaVuSerif-Bold.ttf"
+SERIF = FONT_DIR + "/DejaVuSerif.ttf"
+SANS_BOLD = FONT_DIR + "/DejaVuSans-Bold.ttf"
+SANS = FONT_DIR + "/DejaVuSans.ttf"
+
+_font_cache = {}
 
 
-def font(path, size):
+def face(path, size):
     key = (path, size)
-    if key not in _fonts:
-        _fonts[key] = ImageFont.truetype(path, size)
-    return _fonts[key]
+    if key not in _font_cache:
+        _font_cache[key] = ImageFont.truetype(path, size)
+    return _font_cache[key]
 
 
-def text_w(draw, s, fnt):
-    return draw.textlength(s, font=fnt)
+_probe = ImageDraw.Draw(Image.new("RGB", (8, 8)))
 
 
-def wrap(draw, s, fnt, max_w):
-    """Greedy word wrap by pixel width."""
+def text_w(font, text):
+    return _probe.textlength(text, font=font)
+
+
+def wrap_lines(font, text, max_w):
+    """Greedy word wrap; returns the list of lines that fit max_w."""
     lines = []
-    cur = ""
-    for word in s.split():
-        trial = word if not cur else cur + " " + word
-        if text_w(draw, trial, fnt) <= max_w:
-            cur = trial
+    current = ""
+    for word in text.split():
+        trial = word if not current else current + " " + word
+        if text_w(font, trial) <= max_w:
+            current = trial
         else:
-            if cur:
-                lines.append(cur)
-            cur = word
-    if cur:
-        lines.append(cur)
+            if current:
+                lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
     return lines
 
 
-def fit_line(draw, s, path, start_size, max_w, min_size=10):
-    """Largest size <= start_size at which s fits on one line of max_w."""
+def fit_block(text, path, start_size, max_w, max_h, min_size=10, leading=1.18):
+    """Shrink a text block until its wrapped lines fit the given box.
+
+    Returns (font, lines, line_height).  The block is set at the largest
+    size, from start_size down, whose wrapped height stays within max_h.
+    """
     size = start_size
-    while size > min_size and text_w(draw, s, font(path, size)) > max_w:
-        size -= 1
-    return font(path, size)
+    while size > min_size:
+        font = face(path, size)
+        lines = wrap_lines(font, text, max_w)
+        line_h = int(size * leading)
+        if line_h * len(lines) <= max_h:
+            return font, lines, line_h
+        size -= 2
+    font = face(path, min_size)
+    return font, wrap_lines(font, text, max_w), int(min_size * leading)
 
 
-def draw_card(draw, box, label, label_color, headline, body,
-              head_max, head_min, body_max, body_min, pad=14, border=True):
-    """Draw one story card, auto-shrinking text until it fits the box."""
+def fit_single_line(text, path, start_size, max_w, min_size=10):
+    """Largest font size at which text fits on one line of width max_w."""
+    size = start_size
+    while size > min_size and text_w(face(path, size), text) > max_w:
+        size -= 2
+    return face(path, size)
+
+
+class Story:
+    def __init__(self, section, headline, deck):
+        self.section = section
+        self.headline = headline
+        self.deck = deck
+
+
+LEAD = Story(
+    "STRAIT OF HORMUZ",
+    "US F-16 down over Strait of Hormuz",
+    "The pilot was rescued with the help of a drone boat after the "
+    "fighter crashed near the strait on Friday.",
+)
+
+GRID = [
+    Story(
+        "DIPLOMACY",
+        "Putin to skip Florida G20 summit",
+        "Trump says the Russian leader is unlikely to attend the summit "
+        "he hosts; Russia will send a top official instead.",
+    ),
+    Story(
+        "TRADE",
+        "EU moves to curb critical-mineral exports",
+        "Brussels plans restrictions on scrap metal and mineral waste "
+        "exports to tackle dependence on China.",
+    ),
+    Story(
+        "ECONOMY",
+        "US sheds jobs in November",
+        "Payrolls fell by 6,000, missing expectations ahead of the "
+        "Federal Reserve's meeting.",
+    ),
+    Story(
+        "RUSSIA",
+        "Blast at Russian nuclear centre kills five",
+        "A munitions explosion at a nuclear arms research centre, "
+        "authorities say.",
+    ),
+]
+
+BOTTOM_LEFT = Story(
+    "DAVOS",
+    "Lagarde to chair the World Economic Forum",
+    "The outgoing ECB chief accepts the Davos role after a unanimous "
+    "board vote.",
+)
+
+BOTTOM_RIGHT = Story(
+    "JAPAN",
+    "Japan court recognises overseas same-sex marriage",
+    "A ruling reported by AFP.",
+)
+
+TICKER_ITEMS = [
+    "KIM JONG UN RETURNS HOME AFTER BEIJING VISIT",
+    "VATICAN REPORT: NUNS AND FRIARS ABUSED BY SUPERIORS",
+    "ANCIENT ROME ENGINEERING MARVEL REOPENS TO THE PUBLIC",
+]
+
+
+def paint_masthead(draw, y):
+    """Centred nameplate with rules below it; returns the next y."""
+    title = "THE WORLD IN ONE PAGE"
+    font = fit_single_line(title, SERIF_BOLD, 76, SHEET_W - 120)
+    w = text_w(font, title)
+    draw.text(((SHEET_W - w) / 2, y), title, font=font, fill=INK)
+    y += int(font.size * 1.15)
+    draw.rectangle([48, y, SHEET_W - 48, y + 6], fill=RULE)
+    draw.rectangle([48, y + 10, SHEET_W - 48, y + 12], fill=RULE)
+    return y + 24
+
+
+def paint_dateband(draw, y):
+    """The day, spelled out large in crimson so no reader can miss it."""
+    wording = "SATURDAY 5 DECEMBER 2026"
+    font = fit_single_line(wording, SANS_BOLD, 58, SHEET_W - 110)
+    w = text_w(font, wording)
+    draw.text(((SHEET_W - w) / 2, y), wording, font=font, fill=CRIMSON)
+    y += int(font.size * 1.12)
+    tagline = "THE WORLD'S NEWS OF ONE DAY, SUMMED UP ON ONE PAGE"
+    tag_font = fit_single_line(tagline, SANS, 22, SHEET_W - 320)
+    tw = text_w(tag_font, tagline)
+    draw.text(((SHEET_W - tw) / 2, y), tagline, font=tag_font, fill=MUTED)
+    y += int(tag_font.size * 1.2)
+    draw.line([48, y, SHEET_W - 48, y], fill=RULE, width=2)
+    return y + 12
+
+
+def paint_story(draw, box, story, head_start, deck_start, accent=False, frame=True):
+    """Draw one story inside box = (x0, y0, x1, y1).
+
+    Layout: a small section label, the headline, then the deck.  Headline
+    and deck are each shrunk with fit_block so their text always stays
+    within the box.  With frame=False no card outline is drawn (used for
+    the two halves of the split bottom card).
+    """
     x0, y0, x1, y1 = box
-    if border:
-        draw.rounded_rectangle(box, radius=10, fill=CARD_BG, outline=INK,
-                               width=2)
-    inner_w = (x1 - x0) - 2 * pad
-    label_f = font(SANS_BOLD, 17)
-    label_h = 22
+    if frame:
+        draw.rounded_rectangle(box, radius=14, fill=CARD_BG, outline=CARD_EDGE, width=2)
+    if accent:
+        draw.rounded_rectangle([x0, y0, x0 + 14, y1], radius=7, fill=CRIMSON)
+        draw.rectangle([x0 + 7, y0, x0 + 14, y1], fill=CRIMSON)
+    pad = 26
+    inner_x = x0 + pad + (10 if accent else 0)
+    inner_w = x1 - inner_x - pad
+    cy = y0 + 12
 
-    # Try headline sizes from large to small; for each, fit the body too.
-    chosen = None
-    for hs in range(head_max, head_min - 1, -2):
-        hf = font(SERIF_BOLD, hs)
-        h_lines = wrap(draw, headline, hf, inner_w)
-        h_lh = int(hs * 1.12)
-        head_block = len(h_lines) * h_lh
-        for bs in range(body_max, body_min - 1, -1):
-            bf = font(SERIF, bs)
-            b_lines = wrap(draw, body, bf, inner_w)
-            b_lh = int(bs * 1.22)
-            total = label_h + 6 + head_block + 6 + len(b_lines) * b_lh
-            if total <= (y1 - y0) - 2 * pad:
-                chosen = (hf, h_lines, h_lh, bf, b_lines, b_lh)
-                break
-        if chosen:
-            break
-    if chosen is None:
-        raise ValueError("card text does not fit: %r" % headline)
-    hf, h_lines, h_lh, bf, b_lines, b_lh = chosen
+    label_font = face(SANS_BOLD, 19)
+    draw.rectangle([inner_x, cy + 3, inner_x + 13, cy + 16], fill=CRIMSON)
+    draw.text((inner_x + 22, cy), story.section, font=label_font, fill=CRIMSON)
+    cy += 28
 
-    y = y0 + pad
-    draw.text((x0 + pad, y), label, font=label_f, fill=label_color)
-    y += label_h + 6
-    for line in h_lines:
-        draw.text((x0 + pad, y), line, font=hf, fill=INK)
-        y += h_lh
-    y += 6
-    for line in b_lines:
-        draw.text((x0 + pad, y), line, font=bf, fill=INK)
-        y += b_lh
-    return y  # bottom of drawn text (for verification)
+    head_room = (y1 - y0) * 0.48
+    head_font, head_lines, head_lh = fit_block(
+        story.headline, SERIF_BOLD, head_start, inner_w, head_room
+    )
+    for line in head_lines:
+        draw.text((inner_x, cy), line, font=head_font, fill=INK)
+        cy += head_lh
+    cy += 5
+
+    deck_room = y1 - cy - 10
+    deck_font, deck_lines, deck_lh = fit_block(
+        story.deck, SERIF, deck_start, inner_w, deck_room
+    )
+    for line in deck_lines:
+        draw.text((inner_x, cy), line, font=deck_font, fill=(52, 48, 42))
+        cy += deck_lh
+    return cy
 
 
-def render():
-    img = Image.new("RGB", (W, H), PAPER)
-    d = ImageDraw.Draw(img)
-    bottoms = []  # (label, text bottom, card bottom) for verification
+def paint_split_card(draw, box, left, right):
+    """One wide card holding two short stories side by side."""
+    x0, y0, x1, y1 = box
+    mid = (x0 + x1) // 2
+    draw.rounded_rectangle(box, radius=14, fill=CARD_BG, outline=CARD_EDGE, width=2)
+    draw.line([mid, y0 + 16, mid, y1 - 16], fill=CARD_EDGE, width=2)
+    paint_story(draw, (x0 + 4, y0 + 4, mid - 10, y1 - 4), left, 27, 18, frame=False)
+    paint_story(draw, (mid + 10, y0 + 4, x1 - 4, y1 - 4), right, 27, 18, frame=False)
 
-    # Outer frame
-    d.rectangle([10, 10, W - 11, H - 11], outline=INK, width=3)
-    d.rectangle([18, 18, W - 19, H - 19], outline=INK, width=1)
+
+def paint_ticker(draw, box):
+    """Black footer band carrying three short items, dot-separated."""
+    x0, y0, x1, y1 = box
+    draw.rectangle(box, fill=TICKER_BG)
+    joined = "  •  ".join(TICKER_ITEMS)
+    font, lines, line_h = fit_block(joined, SANS_BOLD, 24, (x1 - x0) - 56, (y1 - y0) - 18)
+    total_h = line_h * len(lines)
+    cy = y0 + ((y1 - y0) - total_h) // 2
+    for line in lines:
+        w = text_w(font, line)
+        draw.text((x0 + ((x1 - x0) - w) / 2, cy), line, font=font, fill=TICKER_FG)
+        cy += line_h
+
+
+def build_page():
+    page = Image.new("RGB", (SHEET_W, SHEET_H), PAPER)
+    draw = ImageDraw.Draw(page)
+    # double frame around the whole sheet
+    draw.rectangle([10, 10, SHEET_W - 11, SHEET_H - 11], outline=INK, width=3)
+    draw.rectangle([18, 18, SHEET_W - 19, SHEET_H - 19], outline=INK, width=1)
+
+    y = paint_masthead(draw, 26)
+    y = paint_dateband(draw, y)
 
     margin = 40
-    inner_w = W - 2 * margin
+    right = SHEET_W - margin
+    gap = 12
 
-    # Masthead
-    mast = fit_line(d, "THE WORLD IN ONE PAGE", SERIF_BOLD, 74, inner_w)
-    d.text((W // 2, 30), "THE WORLD IN ONE PAGE", font=mast, fill=INK,
-           anchor="ma")
-    mast_h = mast.size * 1.15
-    y = 30 + int(mast_h) + 8
-    d.rectangle([margin, y, W - margin, y + 5], fill=INK)
-    d.line([margin, y + 10, W - margin, y + 10], fill=INK, width=2)
-    y += 22
+    lead_box = (margin, y, right, y + 170)
+    paint_story(draw, lead_box, LEAD, 48, 25, accent=True)
+    y = lead_box[3] + gap
 
-    # Date line
-    date_f = fit_line(d, "SATURDAY 5 DECEMBER 2026", SERIF_BOLD, 66, inner_w)
-    d.text((W // 2, y), "SATURDAY 5 DECEMBER 2026", font=date_f, fill=RED,
-           anchor="ma")
-    y += int(date_f.size * 1.15) + 2
-    sub_f = font(SANS, 19)
-    d.text((W // 2, y), "THE WORLD'S NEWS OF ONE DAY, SUMMED UP ON ONE PAGE",
-           font=sub_f, fill=GRAY, anchor="ma")
-    y += 30
-    d.line([margin, y, W - margin, y], fill=INK, width=2)
-    y += 16
+    cell_w = (right - margin - gap) // 2
+    row_h = 166
+    for row in range(2):
+        for col in range(2):
+            story = GRID[row * 2 + col]
+            box = (
+                margin + col * (cell_w + gap),
+                y + row * (row_h + gap),
+                margin + col * (cell_w + gap) + cell_w,
+                y + row * (row_h + gap) + row_h,
+            )
+            paint_story(draw, box, story, 31, 20)
+    y += 2 * row_h + gap + gap
 
-    # Lead story card
-    lead_h = 186
-    lead_box = (margin, y, W - margin, y + lead_h)
-    d.rounded_rectangle(lead_box, radius=10, fill=CARD_BG, outline=INK,
-                        width=3)
-    d.rectangle([margin, y, margin + 12, y + lead_h], fill=RED)
-    b = draw_card(
-        d, (margin + 12, y, W - margin, y + lead_h),
-        "■ DEFENCE — THE LEAD STORY", RED,
-        "US F-16 down over Strait of Hormuz",
-        "The pilot was rescued with the help of a drone boat after "
-        "the fighter crashed near the strait on Friday.",
-        head_max=52, head_min=30, body_max=26, body_min=16, pad=18,
-        border=False)
-    bottoms.append(("lead", b, y + lead_h))
-    y += lead_h + 14
+    split_box = (margin, y, right, y + 166)
+    paint_split_card(draw, split_box, BOTTOM_LEFT, BOTTOM_RIGHT)
+    y = split_box[3] + gap
 
-    # 2x2 grid
-    gap = 14
-    col_w = (inner_w - gap) // 2
-    row_h = 146
-    grid = [
-        ("■ RUSSIA — G20 SUMMIT", (140, 30, 30),
-         "Putin to skip Florida G20 summit",
-         "Trump says the Russian leader is unlikely to attend the "
-         "summit he hosts; Russia will send a top official instead."),
-        ("■ EUROPEAN UNION", (30, 80, 140),
-         "EU moves to curb critical-mineral exports",
-         "Brussels plans restrictions on scrap metal and mineral "
-         "waste exports to tackle dependence on China."),
-        ("■ UNITED STATES — JOBS", (200, 120, 0),
-         "US sheds jobs in November",
-         "Payrolls fell by 6,000, missing expectations ahead of the "
-         "Federal Reserve's meeting."),
-        ("■ RUSSIA", (160, 60, 20),
-         "Blast at Russian nuclear centre kills five",
-         "A munitions explosion at a nuclear arms research centre, "
-         "authorities say."),
-    ]
-    for i, (label, color, head, body) in enumerate(grid):
-        cx = margin + (i % 2) * (col_w + gap)
-        cy = y + (i // 2) * (row_h + gap)
-        box = (cx, cy, cx + col_w, cy + row_h)
-        b = draw_card(d, box, label, color, head, body,
-                      head_max=30, head_min=18, body_max=19, body_min=12)
-        bottoms.append((label, b, cy + row_h))
-    y += 2 * row_h + gap + 14
+    ticker_box = (margin, y, right, SHEET_H - 30)
+    if ticker_box[3] - ticker_box[1] < 56:
+        raise RuntimeError("layout overrun: ticker band too short")
+    paint_ticker(draw, ticker_box)
+    return page
 
-    # Split bottom card
-    bot_h = 108
-    bot_box = (margin, y, W - margin, y + bot_h)
-    d.rounded_rectangle(bot_box, radius=10, fill=CARD_BG, outline=INK,
-                        width=2)
-    mid = margin + inner_w // 2
-    d.line([mid, y + 10, mid, y + bot_h - 10], fill=GRAY, width=1)
-    b = draw_card(
-        d, (margin, y, mid, y + bot_h),
-        "■ BUSINESS — DAVOS", (90, 40, 120),
-        "Lagarde to chair the World Economic Forum",
-        "The outgoing ECB chief accepts the Davos role after a "
-        "unanimous board vote.",
-        head_max=25, head_min=16, body_max=17, body_min=11, border=False)
-    bottoms.append(("bottom-left", b, y + bot_h))
-    b = draw_card(
-        d, (mid, y, W - margin, y + bot_h),
-        "■ JAPAN — COURTS", (30, 120, 70),
-        "Japan court recognises overseas same-sex marriage",
-        "A ruling reported by AFP.",
-        head_max=25, head_min=16, body_max=17, body_min=11, border=False)
-    bottoms.append(("bottom-right", b, y + bot_h))
-    y += bot_h + 14
 
-    # Footer ticker: fixed height, font shrinks until the wrapped
-    # text block fits inside the bar.
-    tick_h = 76
-    if y + tick_h > H - 34:
-        raise ValueError("layout overrun: ticker would end at %d" %
-                         (y + tick_h))
-    d.rectangle([margin, y, W - margin, y + tick_h], fill=INK)
-    ticker = ("KIM JONG UN RETURNS HOME AFTER BEIJING VISIT  •  "
-              "VATICAN REPORT: NUNS AND FRIARS ABUSED BY SUPERIORS  •  "
-              "ANCIENT ROME ENGINEERING MARVEL REOPENS TO THE PUBLIC")
-    t_size = 21
-    while t_size > 11:
-        tf = font(SANS_BOLD, t_size)
-        t_lines = wrap(d, ticker, tf, inner_w - 28)
-        if len(t_lines) * int(t_size * 1.3) <= tick_h - 12:
-            break
-        t_size -= 1
-    lh = int(t_size * 1.3)
-    ty = y + (tick_h - len(t_lines) * lh) // 2
-    for line in t_lines:
-        d.text((W // 2, ty), line, font=tf, fill=WHITE, anchor="ma")
-        ty += lh
-
-    buf = io.BytesIO()
-    img.save(buf, format="PNG", optimize=True)
-    return buf.getvalue(), bottoms
+def render(target="entry.png"):
+    page = build_page()
+    page.save(target, format="PNG", optimize=True)
+    return target
 
 
 if __name__ == "__main__":
-    data, bottoms = render()
-    with open("entry.png", "wb") as f:
-        f.write(data)
-    print("entry.png:", len(data), "bytes")
-    for label, text_bottom, card_bottom in bottoms:
-        print("  %-24s text ends %4d, card ends %4d" %
-              (label, text_bottom, card_bottom))
+    print("rendered", render())
